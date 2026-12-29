@@ -1,0 +1,28 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "underlink"
+version = "${version}"
+displayName = "underlink"
+${links_toml}description = '''
+Play together without port forwarding. Open a world to LAN and share its address; friends type it into the normal server address box.
+'''
+
+[[mixins]]
+config = "underlink.mixins.json"
+
+[[dependencies.underlink]]
+modId = "neoforge"
+type = "required"
+versionRange = "[${neoforge_version},)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.underlink]]
+modId = "minecraft"
+type = "required"
+versionRange = "[${minecraft_version}]"
+ordering = "NONE"
+side = "BOTH"

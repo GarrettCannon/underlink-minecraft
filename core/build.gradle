@@ -1,0 +1,46 @@
+plugins {
+	id 'org.jetbrains.kotlin.jvm'
+}
+
+dependencies {
+	// iroh's Kotlin binding carries its native library for each platform.
+	api("computer.iroh:iroh:${iroh_version}") {
+		transitive = false
+	}
+
+	// Whatever loads this jar provides these: the mod jar it is bundled in, and Minecraft itself.
+	compileOnly "org.jetbrains.kotlin:kotlin-stdlib:${kotlin_version}"
+	compileOnly "org.jetbrains.kotlinx:kotlinx-coroutines-core:${coroutines_version}"
+	compileOnly "org.slf4j:slf4j-api:2.0.17"
+
+	testImplementation "org.jetbrains.kotlin:kotlin-stdlib:${kotlin_version}"
+	testImplementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:${coroutines_version}"
+	testImplementation "org.jetbrains.kotlin:kotlin-test-junit5:${kotlin_version}"
+	testRuntimeOnly "net.java.dev.jna:jna:5.15.0"
+	testRuntimeOnly "org.slf4j:slf4j-simple:2.0.17"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+// iroh's binding needs Java 21, so that is as far back as this module goes.
+kotlin {
+	compilerOptions {
+		jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+	}
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
+}
+
+base {
+	archivesName = "underlink-core"
+}
+
+test {
+	useJUnitPlatform()
+	testLogging {
+		events "passed", "failed", "skipped"
+		exceptionFormat = "full"
+	}
+}

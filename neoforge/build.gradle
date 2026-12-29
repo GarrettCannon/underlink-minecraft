@@ -1,0 +1,177 @@
+plugins {
+	id 'net.neoforged.moddev'
+	id 'org.jetbrains.kotlin.jvm'
+}
+
+base {
+	archivesName = "underlink-neoforge"
+}
+version = "${rootProject.version}+${minecraft_version}"
+// One build folder for each Minecraft version, so building one keeps the others.
+layout.buildDirectory = file("build/${minecraft_version}")
+
+repositories {
+	maven {
+		name = 'Modrinth'
+		url = 'https://api.modrinth.com/maven'
+		content {
+			includeGroup 'maven.modrinth'
+		}
+	}
+}
+
+configurations {
+	// Other mods to put next to ours in the production run.
+	productionMods {
+		canBeConsumed = false
+	}
+}
+
+sourceSets {
+	main {
+		java.srcDir rootProject.file("common/src/main/java")
+		kotlin.srcDir rootProject.file("common/src/main/kotlin")
+		kotlin.srcDir rootProject.file("common/src/compat/${compat}/kotlin")
+		resources.srcDir rootProject.file("common/src/main/resources")
+	}
+	// A second mod, loaded only by the self-test run: it drives the game through a real session.
+	selftest {
+		java.srcDir rootProject.file("common/src/selftest/java")
+		kotlin.srcDir rootProject.file("common/src/selftest/kotlin")
+		kotlin.srcDir rootProject.file("common/src/selftest-compat/${selftest_compat}/kotlin")
+		resources.srcDir rootProject.file("common/src/selftest/resources")
+		compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+		runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+	}
+	// Empty: the production run has nothing on its classpath but the game, as a player's would.
+	production
+}
+
+neoForge {
+	version = neoforge_version
+
+	mods {
+		underlink {
+			sourceSet sourceSets.main
+		}
+		underlink_selftest {
+			sourceSet sourceSets.selftest
+		}
+	}
+
+	addModdingDependenciesTo(sourceSets.production)
+
+	runs {
+		// The self-test against the packaged jars in a mods folder: this is what proves the
+		// libraries nested in the mod jar load the way they will for a player.
+		productionSelftest {
+			client()
+			sourceSet = sourceSets.production
+			loadedMods = []
+			gameDirectory = layout.buildDirectory.dir("selftest-run")
+		}
+		client {
+			client()
+			loadedMods = [mods.underlink]
+		}
+		selftest {
+			client()
+			sourceSet = sourceSets.selftest
+			gameDirectory = layout.buildDirectory.dir("selftest-dev-run")
+		}
+	}
+}
+
+dependencies {
+	// Everything the mod needs travels inside its jar, the Kotlin runtime included, so a player
+	// installs one file. Where another mod brings the same library, NeoForge keeps the newest.
+	implementation project(":core")
+	jarJar project(":core")
+	def bundled = [
+		"computer.iroh:iroh"                               : iroh_version,
+		"org.jetbrains.kotlin:kotlin-stdlib"               : kotlin_version,
+		"org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm": coroutines_version,
+	]
+	// Up to 1.21.8, a dev run only sees plain libraries that are named for it. The production
+	// run must not get them this way: it has them inside the mod jar, and twice is an error.
+	def devRuns = (findProperty("neoforge_dev_libraries") ?: "false").toBoolean()
+		? ["clientAdditionalRuntimeClasspath", "selftestAdditionalRuntimeClasspath"]
+		: []
+	devRuns.each { add(it, project(":core")) }
+	bundled.each { library, bundledVersion ->
+		implementation("${library}:${bundledVersion}") {
+			transitive = false
+		}
+		// Any newer copy another mod carries will do in place of this one.
+		jarJar(library) {
+			version {
+				strictly "[${bundledVersion},)"
+				prefer bundledVersion
+			}
+			transitive = false
+		}
+		devRuns.each { devRun ->
+			add(devRun, "${library}:${bundledVersion}") {
+				transitive = false
+			}
+		}
+	}
+
+	// -Pproduction_kotlinforforge=<version> adds Kotlin for Forge to the production run, to
+	// check the mod next to another mod's copy of Kotlin.
+	if (findProperty("production_kotlinforforge")) {
+		productionMods "maven.modrinth:kotlin-for-forge:${findProperty("production_kotlinforforge")}"
+	}
+}
+
+def metadata = [
+	version               : version,
+	minecraft_version     : minecraft_version,
+	neoforge_version      : neoforge_version,
+	links_toml            : [author ? "authors = \"${author}\"" : null, source ? "displayURL = \"${source}\"" : null]
+		.findAll().collect { it + "\n" }.join(""),
+]
+tasks.named("processResources", ProcessResources) {
+	inputs.properties metadata
+	filesMatching("META-INF/neoforge.mods.toml") {
+		expand metadata
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = java_version as int
+}
+
+kotlin {
+	compilerOptions {
+		jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(java_version)
+	}
+}
+
+tasks.register("selftestJar", Jar) {
+	from sourceSets.selftest.output
+	archiveClassifier = "selftest"
+}
+
+def installProductionMods = tasks.register("installProductionMods", Sync) {
+	from tasks.named("jar"), tasks.named("selftestJar"), configurations.productionMods
+	into layout.buildDirectory.dir("selftest-run/mods")
+}
+
+tasks.matching { it.name == "runProductionSelftest" }.configureEach {
+	dependsOn installProductionMods
+}
+
+// Every build also drops the finished mod jar in dist/, next to those of the other loaders and
+// Minecraft versions: the one folder to upload from.
+def dist = tasks.register("dist", Copy) {
+	from tasks.named("jar")
+	into rootProject.file("dist")
+}
+tasks.named("assemble") {
+	dependsOn dist
+}
+
+tasks.named("jar") {
+	with rootProject.licenceFiles
+}

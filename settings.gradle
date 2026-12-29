@@ -1,0 +1,35 @@
+pluginManagement {
+	repositories {
+		maven {
+			name = 'Fabric'
+			url = 'https://maven.fabricmc.net/'
+		}
+		gradlePluginPortal()
+	}
+	plugins {
+		id 'org.jetbrains.kotlin.jvm' version "${kotlin_version}"
+		id 'net.fabricmc.fabric-loom' version "${loom_version}"
+		id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+		id 'net.neoforged.moddev' version "${moddev_version}"
+	}
+}
+
+plugins {
+	// Fetches the JDK the NeoForge build asks for when this machine has no such version.
+	id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+rootProject.name = 'underlink'
+
+// core:     the tunnel, with no Minecraft in it. Bundled inside each mod jar.
+// common/:  not a project. Code against vanilla Minecraft only, compiled into each loader's mod.
+// fabric, neoforge: metadata and packaging for one loader each.
+include 'core', 'fabric'
+
+// A version file without neoforge_version is one NeoForge cannot be built for (1.20.5: its
+// NeoForge only had betas, published without what ModDevGradle needs).
+def perVersion = new Properties()
+file("versions/${providers.gradleProperty('mc').get()}.properties").withInputStream { perVersion.load(it) }
+if (perVersion.containsKey('neoforge_version')) {
+	include 'neoforge'
+}

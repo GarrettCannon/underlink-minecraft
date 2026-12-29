@@ -1,0 +1,153 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' apply false
+	id 'net.fabricmc.fabric-loom-remap' apply false
+	id 'org.jetbrains.kotlin.jvm'
+}
+
+// Minecraft before 26.1 ships with scrambled names. For those versions the code is written
+// against Mojang's published names and Loom's remapping plugin translates the built jars.
+def obfuscated = (findProperty("obfuscated") ?: "false").toBoolean()
+apply plugin: obfuscated ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+
+base {
+	archivesName = "underlink-fabric"
+}
+version = "${rootProject.version}+${minecraft_version}"
+// One build folder for each Minecraft version, so building one keeps the others.
+layout.buildDirectory = file("build/${minecraft_version}")
+
+sourceSets {
+	main {
+		java.srcDir rootProject.file("common/src/main/java")
+		kotlin.srcDir rootProject.file("common/src/main/kotlin")
+		kotlin.srcDir rootProject.file("common/src/compat/${compat}/kotlin")
+		resources.srcDir rootProject.file("common/src/main/resources")
+	}
+	// A second mod, loaded only by the self-test runs: it drives the game through a real session.
+	selftest {
+		java.srcDir rootProject.file("common/src/selftest/java")
+		kotlin.srcDir rootProject.file("common/src/selftest/kotlin")
+		kotlin.srcDir rootProject.file("common/src/selftest-compat/${selftest_compat}/kotlin")
+		resources.srcDir rootProject.file("common/src/selftest/resources")
+		compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+		runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+	}
+}
+
+loom {
+	if (obfuscated) {
+		// Have the remapper translate the mixins' targets itself, for any jar it is given.
+		mixin.useLegacyMixinAp = false
+	}
+
+	mods {
+		"underlink" {
+			sourceSet sourceSets.main
+		}
+		"underlink_selftest" {
+			sourceSet sourceSets.selftest
+		}
+	}
+	runs {
+		selftest {
+			client()
+			source sourceSets.selftest
+			runDir "build/selftest-run"
+		}
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${minecraft_version}"
+	if (obfuscated) {
+		mappings loom.officialMojangMappings()
+	}
+	add(obfuscated ? "modImplementation" : "implementation", "net.fabricmc:fabric-loader:${fabric_loader_version}")
+
+	// Everything the mod needs travels inside its jar, the Kotlin runtime included, so a player
+	// installs one file. Where another mod brings the same library, the loader keeps the newest.
+	implementation project(":core")
+	include project(":core")
+	[
+		"computer.iroh:iroh:${iroh_version}",
+		"org.jetbrains.kotlin:kotlin-stdlib:${kotlin_version}",
+		"org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${coroutines_version}",
+	].each { library ->
+		implementation(library) {
+			transitive = false
+		}
+		include(library) {
+			transitive = false
+		}
+	}
+
+	// -Pproduction_fabric_kotlin=<version> adds Fabric Language Kotlin to the production run,
+	// to check the mod next to another mod's copy of Kotlin.
+	if (findProperty("production_fabric_kotlin")) {
+		productionRuntimeMods "net.fabricmc:fabric-language-kotlin:${findProperty("production_fabric_kotlin")}"
+	}
+}
+
+def metadata = [
+	version              : version,
+	minecraft_version    : minecraft_version,
+	java_version         : java_version,
+	fabric_loader_version: fabric_loader_version,
+	authors_json         : groovy.json.JsonOutput.toJson(author ? [author] : []),
+	contact_json         : groovy.json.JsonOutput.toJson(source ? [homepage: source, sources: source] : [:]),
+]
+tasks.withType(ProcessResources).configureEach {
+	inputs.properties metadata
+	filesMatching("fabric.mod.json") {
+		expand metadata
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = java_version as int
+}
+
+kotlin {
+	compilerOptions {
+		jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(java_version)
+	}
+}
+
+tasks.register("selftestJar", Jar) {
+	from sourceSets.selftest.output
+	archiveClassifier = obfuscated ? "selftest-named" : "selftest"
+}
+
+// The self-test mod as the game can load it.
+def selftestMod = obfuscated
+	? tasks.register("remapSelftestJar", net.fabricmc.loom.task.RemapJarTask) {
+		inputFile = tasks.named("selftestJar").flatMap { it.archiveFile }
+		classpath.from(sourceSets.selftest.compileClasspath)
+		archiveClassifier = "selftest"
+		addNestedDependencies = false
+	}
+	: tasks.named("selftestJar")
+
+// The self-test against the packaged jar in a launcher-like game: this is what proves the
+// bundled iroh library loads from inside the mod jar.
+tasks.register("runProductionSelftest", net.fabricmc.loom.task.prod.ClientProductionRunTask) {
+	mods.from(selftestMod)
+	runDir = layout.buildDirectory.dir("selftest-run")
+	useXVFB = false
+	// A test run is never up to date: its result depends on the network.
+	outputs.upToDateWhen { false }
+}
+
+// Every build also drops the finished mod jar in dist/, next to those of the other loaders and
+// Minecraft versions: the one folder to upload from.
+def dist = tasks.register("dist", Copy) {
+	from tasks.named(obfuscated ? "remapJar" : "jar")
+	into rootProject.file("dist")
+}
+tasks.named("assemble") {
+	dependsOn dist
+}
+
+tasks.named("jar") {
+	with rootProject.licenceFiles
+}

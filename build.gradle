@@ -1,0 +1,31 @@
+plugins {
+	id 'org.jetbrains.kotlin.jvm' apply false
+}
+
+// What differs between Minecraft versions lives in versions/<version>.properties.
+def perVersion = new Properties()
+file("versions/${mc}.properties").withInputStream { perVersion.load(it) }
+
+allprojects {
+	perVersion.each { name, value -> ext.set(name, value) }
+}
+
+// The parts of each loader's metadata that come from mod_author and mod_source.
+ext.author = (findProperty("mod_author") ?: "").trim()
+ext.source = (findProperty("mod_source") ?: "").trim()
+
+// The licences that travel in every mod jar.
+ext.licenceFiles = copySpec {
+	from(rootProject.file("LICENSE")) {
+		rename { "LICENSE_underlink" }
+	}
+	from(rootProject.files("THIRD-PARTY-NOTICES.md", "licenses/Apache-2.0.txt")) {
+		into "META-INF/underlink"
+	}
+}
+
+subprojects {
+	repositories {
+		mavenCentral()
+	}
+}

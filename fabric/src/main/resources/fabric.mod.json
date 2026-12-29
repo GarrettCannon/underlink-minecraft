@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "underlink",
+	"version": "${version}",
+	"name": "underlink",
+	"description": "Play together without port forwarding. Open a world to LAN and share its address; friends type it into the normal server address box.",
+	"authors": ${authors_json},
+	"contact": ${contact_json},
+	"license": "MIT",
+	"environment": "*",
+	"mixins": [
+		"underlink.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=${fabric_loader_version}",
+		"minecraft": "${minecraft_version}",
+		"java": ">=${java_version}"
+	}
+}

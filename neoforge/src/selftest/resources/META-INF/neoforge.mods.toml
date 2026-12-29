@@ -1,0 +1,18 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "underlink_selftest"
+version = "1.0.0"
+displayName = "underlink self-test"
+
+[[mixins]]
+config = "underlink_selftest.mixins.json"
+
+[[dependencies.underlink_selftest]]
+modId = "underlink"
+type = "required"
+versionRange = "[0,)"
+ordering = "AFTER"
+side = "CLIENT"
