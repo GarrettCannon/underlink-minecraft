@@ -58,7 +58,11 @@ class Join private constructor(
             return Join(listener, scope)
         }
 
-        /** An endpoint for dialling hosts. One serves every [open]. */
-        suspend fun endpoint(network: Network): Endpoint = Endpoint.bind(network.options(null, null))
+        /**
+         * An endpoint for dialling hosts, with the identity in [secretKey]: hosts know a player
+         * by it. One endpoint serves every [open].
+         */
+        suspend fun endpoint(secretKey: ByteArray, network: Network): Endpoint =
+            Endpoint.bind(network.options(secretKey, null))
     }
 }

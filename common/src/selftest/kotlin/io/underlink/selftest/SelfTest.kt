@@ -14,7 +14,10 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketAddress
 import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -32,7 +35,7 @@ private val TIMEOUT = TimeUnit.MINUTES.toNanos(3)
 /**
  * Plays through one session with no hands: creates a singleplayer world, opens it to LAN, and
  * asks it for its status the way a friend's server list would, by the address the mod
- * announces. The request leaves through the public relays, so this needs a network. The
+ * announces. While that connection is open it checks who the server takes it to be from. The request leaves through the public relays, so this needs a network. The
  * result goes to [RESULT_FILE] and the game closes.
  *
  * It touches only vanilla Minecraft, so the same test runs on every loader.
@@ -42,7 +45,7 @@ object SelfTest {
         data object AwaitingTitle : Step
         data object CreatingWorld : Step
         data object AwaitingAddress : Step
-        data class Pinging(val address: String, val status: CompletableFuture<String>) : Step
+        data class Pinging(val address: String, val status: CompletableFuture<Status>) : Step
         data object Finished : Step
     }
 
@@ -92,16 +95,17 @@ object SelfTest {
         Step.AwaitingAddress ->
             Hosting.address()
                 ?.let { address ->
-                    checkAddressCommand(checkNotNull(minecraft.singleplayerServer), address)
-                    Step.Pinging(address, inBackground { statusOf(address) })
+                    val server = checkNotNull(minecraft.singleplayerServer)
+                    checkAddressCommand(server, address)
+                    Step.Pinging(address, inBackground { statusOf(address, server) })
                 }
                 ?: step
 
         is Step.Pinging ->
             if (step.status.isDone) {
-                val status = step.status.join()
+                val (status, seenAs) = step.status.join()
                 check("\"version\"" in status) { "not a server status: $status" }
-                finish(minecraft, "PASSED: status through ${step.address}: $status")
+                finish(minecraft, "PASSED: status through ${step.address}, seen as $seenAs: $status")
             } else {
                 step
             }
@@ -154,8 +158,14 @@ private fun <T> inBackground(work: () -> T): CompletableFuture<T> =
         }
     }
 
-/** The status of the server at [address], asked for through the game's own address resolver. */
-private fun statusOf(address: String): String {
+/** A server's status as JSON, and the address the server knew the asker by. */
+data class Status(val json: String, val seenAs: InetAddress)
+
+/**
+ * The status of [server], asked for at [address] through the game's own address resolver, and
+ * who the server took the question to be from.
+ */
+private fun statusOf(address: String, server: MinecraftServer): Status {
     // The resolver a server-list entry or Direct Connection goes through.
     val local = ServerNameResolver.DEFAULT.resolveAddress(ServerAddress.parseString(address))
         .orElseThrow { IllegalStateException("$address did not resolve") }
@@ -163,13 +173,40 @@ private fun statusOf(address: String): String {
     check(local.address.isLoopbackAddress) { "$address resolved to $local" }
     return Socket(local.address, local.port).use { socket ->
         socket.soTimeout = 30_000
-        requestStatus(socket.getOutputStream(), address)
-        readStatus(socket.getInputStream())
+        val out = socket.getOutputStream()
+        sendHandshake(out, address)
+        // The server now holds the connection open, waiting to be asked something.
+        val seenAs = awaitPlayerSeenBy(server)
+        requestStatus(out)
+        Status(readStatus(socket.getInputStream()), seenAs)
     }
 }
 
-/** The handshake asking for status, then the status request. */
-private fun requestStatus(out: OutputStream, host: String) {
+/** Where [server] takes each of its connections to be from. */
+private fun addressesSeenBy(server: MinecraftServer): List<SocketAddress> {
+    val connections = checkNotNull(server.connection).connections
+    return synchronized(connections) { connections.map { it.remoteAddress } }
+}
+
+/**
+ * The address [server] knows a player who joined by `.iroh` address by, one from 240.0.0.0/4,
+ * once it has such a connection.
+ */
+private fun awaitPlayerSeenBy(server: MinecraftServer): InetAddress {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    while (true) {
+        val seen = addressesSeenBy(server)
+        seen.filterIsInstance<InetSocketAddress>()
+            .map { it.address }
+            .firstOrNull { (it.address[0].toInt() and 0xF0) == 0xF0 }
+            ?.let { return it }
+        check(System.nanoTime() < deadline) { "the server saw nobody but $seen" }
+        Thread.sleep(50)
+    }
+}
+
+/** The handshake that says a status request is coming. */
+private fun sendHandshake(out: OutputStream, host: String) {
     val handshake = ByteArrayOutputStream().also { body ->
         body.writeVarInt(0) // packet id
         body.writeVarInt(0) // protocol version; a status request may send any
@@ -179,6 +216,10 @@ private fun requestStatus(out: OutputStream, host: String) {
     }.toByteArray()
     out.writeVarInt(handshake.size)
     out.write(handshake)
+    out.flush()
+}
+
+private fun requestStatus(out: OutputStream) {
     out.writeVarInt(1) // length
     out.writeVarInt(0) // packet id: status request
     out.flush()

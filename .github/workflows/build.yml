@@ -1,0 +1,101 @@
+# Builds the mod jars for every Minecraft version in versions/, on both loaders.
+#
+# Runs on every push to main and every pull request, and from the Actions tab. The jars are
+# attached to the run, one download per Minecraft version and one with all of them.
+#
+# Pushing a tag v<version>, matching `version` in gradle.properties, also publishes the jars as
+# a GitHub Release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  versions:
+    name: List Minecraft versions
+    runs-on: ubuntu-latest
+    outputs:
+      minecraft: ${{ steps.list.outputs.minecraft }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(sed -n 's/^version=//p' gradle.properties)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in gradle.properties"
+            exit 1
+          fi
+      - id: list
+        run: |
+          echo "minecraft=$(ls versions | sed 's/\.properties$//' | sort -V | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Minecraft ${{ matrix.minecraft }}
+    needs: versions
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        minecraft: ${{ fromJson(needs.versions.outputs.minecraft) }}
+    steps:
+      - uses: actions/checkout@v4
+      # Minecraft up to 1.21.11 builds for Java 21 and 26.1 onwards for Java 25. Gradle runs on
+      # the last one listed and finds the other when a build asks for it.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            25
+      - uses: gradle/actions/setup-gradle@v4
+      # The unit tests, then the jars of both loaders into dist/.
+      - run: ./gradlew -Pmc=${{ matrix.minecraft }} build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: underlink-${{ matrix.minecraft }}
+          path: dist/*.jar
+          if-no-files-found: error
+
+  jars:
+    name: Collect the jars
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: underlink-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: all-jars
+          path: dist/*.jar
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: jars
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: all-jars
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.jar --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

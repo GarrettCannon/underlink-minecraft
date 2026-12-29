@@ -39,6 +39,8 @@ base {
 
 test {
 	useJUnitPlatform()
+	// -Punderlink_test_relay=<url> also runs the test that needs a relay of its own.
+	systemProperty "underlink.test.relay", findProperty("underlink_test_relay") ?: ""
 	testLogging {
 		events "passed", "failed", "skipped"
 		exceptionFormat = "full"

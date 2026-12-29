@@ -39,7 +39,7 @@ class Host private constructor(
         /** Binds an endpoint with the identity in [secretKey] and starts accepting players for [target]. */
         suspend fun start(target: InetSocketAddress, secretKey: ByteArray, network: Network): Host {
             val endpoint = Endpoint.bind(network.options(secretKey, listOf(ALPN)))
-            if (network == Network.Public) endpoint.online()
+            if (network is Network.Public) endpoint.online()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             scope.launch {
                 while (true) {
@@ -52,13 +52,14 @@ class Host private constructor(
             return Host(endpoint, scope)
         }
 
-        /** A new identity: 32 bytes to keep and pass to [start] every time, so the address stays the same. */
+        /** A new identity: 32 bytes to keep and use every time, so the address stays the same. */
         fun newSecretKey(): ByteArray = SecretKey.generate().toBytes()
     }
 }
 
 private suspend fun serve(connection: Connection, target: InetSocketAddress) {
-    val player = connection.remoteId().fmtShort()
+    val id = connection.remoteId()
+    val player = "${id.fmtShort()} (${playerAddress(id).hostAddress})"
     log.info("underlink: {} connected", player)
     try {
         supervisorScope {
@@ -67,9 +68,17 @@ private suspend fun serve(connection: Connection, target: InetSocketAddress) {
                 val stream = connection.acceptBi()
                 launch {
                     quietly("stream from $player") {
-                        val socket = withContext(Dispatchers.IO) { Socket(target.address, target.port) }
-                        socket.tcpNoDelay = true
-                        bridge(stream, socket)
+                        // Bound before it connects, so the server can ask whose it is from the
+                        // moment it sees the connection.
+                        val socket = Socket()
+                        socket.use {
+                            socket.bind(InetSocketAddress(target.address, 0))
+                            socket.tcpNoDelay = true
+                            Players.carrying(socket.localSocketAddress as InetSocketAddress, id) {
+                                withContext(Dispatchers.IO) { socket.connect(target) }
+                                bridge(stream, socket)
+                            }
+                        }
                     }
                 }
             }

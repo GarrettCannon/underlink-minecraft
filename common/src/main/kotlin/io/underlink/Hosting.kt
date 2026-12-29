@@ -1,7 +1,6 @@
 package io.underlink
 
 import io.underlink.tunnel.Host
-import io.underlink.tunnel.Network
 import io.underlink.tunnel.addressOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -10,15 +9,12 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
 import net.minecraft.world.level.storage.LevelResource
 import org.slf4j.LoggerFactory
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
-import java.util.HexFormat
 import java.util.concurrent.atomic.AtomicReference
 
 private val log = LoggerFactory.getLogger("underlink")
@@ -40,12 +36,12 @@ object Hosting {
         val keyFile = server.getWorldPath(LevelResource.ROOT).resolve(KEY_FILE)
         val reachableAt = bound?.takeUnless { it.isAnyLocalAddress } ?: InetAddress.getLoopbackAddress()
         val target = InetSocketAddress(reachableAt, port)
-        val starting = scope.async { Host.start(target, loadOrCreateKey(keyFile), Network.Public) }
+        val starting = scope.async { Host.start(target, loadOrCreateKey(keyFile), Settings.network()) }
         current.getAndSet(starting)?.let(::close)
         scope.launch {
             runCatching { starting.await() }
                 .onSuccess { announce(server, addressOf(it.id)) }
-                .onFailure { log.error("underlink: could not make this server reachable", it) }
+                .onFailure { announceFailure(server, it) }
         }
     }
 
@@ -66,21 +62,13 @@ object Hosting {
     }
 }
 
+private fun announceFailure(server: MinecraftServer, cause: Throwable) {
+    log.error("underlink: could not make this server reachable", cause)
+    val message = Component.literal("underlink could not make this server reachable: ${cause.message ?: cause}")
+    server.execute { server.playerList.broadcastSystemMessage(message, false) }
+}
+
 private fun announce(server: MinecraftServer, address: String) {
     log.info("underlink: friends can join at {}", address)
     server.execute { server.playerList.broadcastSystemMessage(joinMessage(address), false) }
 }
-
-/** The key saved in [file], or a new one saved there. A file that cannot be read is replaced. */
-private fun loadOrCreateKey(file: Path): ByteArray =
-    runCatching { HexFormat.of().parseHex(Files.readString(file).trim()) }
-        .getOrNull()
-        ?.takeIf { it.size == 32 }
-        ?: Host.newSecretKey().also { key ->
-            Files.writeString(file, HexFormat.of().formatHex(key))
-            // Whoever holds the key can pose as this server; keep it to the owner where the OS can.
-            try {
-                Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"))
-            } catch (_: UnsupportedOperationException) {
-            }
-        }

@@ -3,7 +3,7 @@ package io.underlink.mixin;
 import java.net.InetSocketAddress;
 import java.util.Optional;
 
-import io.underlink.tunnel.Joining;
+import io.underlink.Joins;
 import net.minecraft.client.multiplayer.resolver.ResolvedServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerNameResolver;
@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public class ServerNameResolverMixin {
 	@Inject(method = "resolveAddress", at = @At("HEAD"), cancellable = true)
 	private void underlink$resolve(ServerAddress address, CallbackInfoReturnable<Optional<ResolvedServerAddress>> cir) {
-		InetSocketAddress local = Joining.resolve(address.getHost());
+		InetSocketAddress local = Joins.resolve(address.getHost());
 		if (local != null) {
 			cir.setReturnValue(Optional.of(ResolvedServerAddress.from(local)));
 		}
